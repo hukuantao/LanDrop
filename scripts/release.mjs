@@ -4,6 +4,7 @@
 // 3. 构建前端并打包 Windows 安装包
 // 4. 用 electron-builder 发布到 GitHub Releases（上传安装包与 latest.yml）
 import { execSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,8 +110,11 @@ function main() {
     process.exit(1);
   }
 
+  // 先用 --publish never 完成本地打包，再由脚本统一创建 Release 并上传附件。
+  // electron-builder 会为 nsis / portable 两个目标各发布一次，容易并发创建出重复 Release
+  // 或因 already_exists 报 422；交给脚本上传可以彻底避免这个问题。
   const builderCli = path.join(ROOT, 'node_modules', 'electron-builder', 'cli.js');
-  const r = run(process.execPath, [builderCli, '--win', '--publish', 'always'], {
+  const r = run(process.execPath, [builderCli, '--win', '--publish', 'never'], {
     env: { GH_TOKEN: token },
   });
   if (r.status !== 0) process.exit(r.status || 1);
@@ -118,12 +122,46 @@ function main() {
   const repo = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).repository?.url || '';
   const m = /github\.com[/:]([^/]+)\/([^/.]+)/.exec(repo);
   if (m) {
-    // electron-builder 会为每个安装目标（nsis / portable）各建一条 Release，这里合并为一条
     const apiEnv = { ...process.env, GH_TOKEN: token };
     try {
+      // 保证 latest.yml 与本次安装包一致（electron-builder 在 --publish never 时可能不更新它）
+      const setupName = `LanDrop-Setup-${version}.exe`;
+      const setupPath = path.join(ROOT, 'release', setupName);
+      if (fs.existsSync(setupPath)) {
+        const buf = fs.readFileSync(setupPath);
+        const sha = crypto.createHash('sha512').update(buf).digest('base64');
+        const yml = `version: ${version}\nfiles:\n  - url: ${setupName}\n    sha512: ${sha}\n    size: ${buf.length}\npath: ${setupName}\nsha512: ${sha}\nreleaseDate: '${new Date().toISOString()}'\n`;
+        fs.writeFileSync(path.join(ROOT, 'release', 'latest.yml'), yml);
+      }
+
+      // 创建（或复用）Release
+      let exists = true;
+      try {
+        execSync(`gh release view ${tag} --repo ${m[1]}/${m[2]}`, { env: apiEnv, stdio: 'ignore' });
+      } catch {
+        exists = false;
+      }
+      if (!exists) {
+        execSync(`gh release create ${tag} --repo ${m[1]}/${m[2]} --title "LanDrop ${tag}" --generate-notes`, { env: apiEnv, stdio: 'inherit' });
+      }
+
+      // 上传本次产物（覆盖同名附件）
+      const uploadFiles = [
+        'latest.yml',
+        setupName,
+        `${setupName}.blockmap`,
+        `LanDrop-${version}-portable.exe`,
+      ]
+        .map((f) => path.join('release', f))
+        .filter((f) => fs.existsSync(path.join(ROOT, f)));
+      if (uploadFiles.length) {
+        execSync(`gh release upload ${tag} ${uploadFiles.map((f) => `"${f}"`).join(' ')} --clobber --repo ${m[1]}/${m[2]}`, { env: apiEnv, stdio: 'inherit' });
+      }
+
+      // 如果仍存在同名 tag 的重复 Release，保留附件最多的一条并删除其余
       const list = JSON.parse(execSync(`gh api "repos/${m[1]}/${m[2]}/releases?per_page=100"`, { encoding: 'utf8', env: apiEnv }));
       const rels = list.filter((x) => x.tag_name === tag).sort((a, b) => b.assets.length - a.assets.length);
-      if (rels.length > 1) {
+      if (rels.length) {
         const keep = rels[0];
         for (const dup of rels.slice(1)) {
           execSync(`gh api -X DELETE "repos/${m[1]}/${m[2]}/releases/${dup.id}"`, { env: apiEnv, stdio: 'ignore' });
@@ -132,7 +170,7 @@ function main() {
         execSync(`gh api -X PATCH "repos/${m[1]}/${m[2]}/releases/${keep.id}" -f make_latest=true`, { env: apiEnv, stdio: 'ignore' });
       }
     } catch (err) {
-      console.warn('清理重复 Release 失败（不影响已发布的文件）：', err.message);
+      console.warn('发布 / 清理 Release 失败（不影响已发布的文件）：', err.message);
     }
     console.log(`\n发布完成：https://github.com/${m[1]}/${m[2]}/releases/tag/${tag}`);
   } else {

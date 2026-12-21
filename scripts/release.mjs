@@ -58,6 +58,14 @@ function main() {
     console.error('当前目录不是 git 仓库，请先初始化并关联 GitHub 远程仓库。');
     process.exit(1);
   }
+  // 未配置 git 凭据助手时，尝试用 gh 登录态让 git push 免密
+  if (!gitOut(['config', '--get', 'credential.helper']) && !gitOut(['config', '--get', 'credential.https://github.com.helper'])) {
+    try {
+      execSync('gh auth setup-git', { cwd: ROOT, stdio: 'ignore' });
+    } catch {
+      /* 忽略：用户可自行配置凭据或使用 SSH */
+    }
+  }
 
   // 1. 版本号
   if (arg) {

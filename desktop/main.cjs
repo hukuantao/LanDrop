@@ -192,8 +192,8 @@ function writePlainContextMenuVerb(exe) {
 /**
  * 写入右键菜单项：
  * - 没有在线设备：普通单条菜单项（直接发送给默认目标）
- * - 有在线设备：静态级联子菜单，父项只保留 MUIVerb（不能有默认值，也不能有 command 子键），
- *   SubCommands 设为空 REG_SZ，子项放在 shell 子键下
+ * - 有在线设备：静态级联子菜单，父项不设默认值、只保留 MUIVerb / Icon，
+ *   子项放在 ExtendedSubCommandsKey\Shell 下（并把 ExtendedSubCommandsKey 同时写成指向该子键的 REG_SZ 值）
  * 级联写入失败时回退到普通菜单项，避免留下“点了没反应”的死菜单。
  */
 function writeContextMenuVerbs(devices) {

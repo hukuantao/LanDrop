@@ -75,7 +75,7 @@ check('普通菜单项：默认值+MUIVerb+command，且无 SubCommands/shell', 
   assert.equal(reg.keys.get(`${KEY}\\command`)[''], `"${EXE}" --send "%1"`);
 });
 
-check('级联菜单：父项无默认值、无 command 子键，SubCommands 为空串，子项在 shell 下', () => {
+check('级联菜单：父项无默认值、无 command、无 SubCommands，子项在 ExtendedSubCommandsKey\\Shell 下', () => {
   const reg = makeRegistry();
   const devices = [
     { id: 'd_abc', name: '小米 14', remark: '我的手机', ip: '192.168.1.20' },
@@ -85,26 +85,46 @@ check('级联菜单：父项无默认值、无 command 子键，SubCommands 为�
   const parent = reg.keys.get(KEY);
   assert.equal(parent[''], undefined, '级联父项不能有默认值');
   assert.equal(reg.keys.has(`${KEY}\\command`), false, '级联父项不能有 command 子键');
-  assert.equal(parent.SubCommands, '');
-  assert.equal(reg.keys.get(`${KEY}\\shell\\all`)[''], '全部在线设备');
-  assert.equal(reg.keys.get(`${KEY}\\shell\\all\\command`)[''], `"${EXE}" --send "%1"`);
-  const dev1 = `${KEY}\\shell\\dev_d_abc`;
-  assert.equal(reg.keys.get(dev1)[''], '我的手机 (192.168.1.20)');
+  assert.equal(parent.SubCommands, undefined, '旧 SubCommands 值必须清掉');
+  assert.equal(parent.MUIVerb, m.MENU_LABEL);
+  assert.equal(parent['ExtendedSubCommandsKey'], '*\\shell\\LanDrop\\ExtendedSubCommandsKey');
+  const shell = `${KEY}\\ExtendedSubCommandsKey\\Shell`;
+  assert.equal(reg.keys.has(`${KEY}\\shell`), false, '旧版 shell 子键必须清掉');
+  const allKey = `${shell}\\all`;
+  assert.equal(reg.keys.get(allKey)[''], undefined, '子项默认值不设，显示名用 MUIVerb');
+  assert.equal(reg.keys.get(allKey).MUIVerb, '全部在线设备');
+  assert.equal(reg.keys.get(`${allKey}\\command`)[''], `"${EXE}" --send "%1"`);
+  const dev1 = `${shell}\\dev_d_abc`;
   assert.equal(reg.keys.get(dev1).MUIVerb, '我的手机 (192.168.1.20)');
   assert.equal(reg.keys.get(`${dev1}\\command`)[''], `"${EXE}" --send-to "d_abc" --send "%1"`);
-  const dev2 = `${KEY}\\shell\\dev_d_def`;
-  assert.equal(reg.keys.get(dev2)[''], 'Pixel 8');
+  const dev2 = `${shell}\\dev_d_def`;
+  assert.equal(reg.keys.get(dev2).MUIVerb, 'Pixel 8');
   assert.equal(reg.keys.get(`${dev2}\\command`)[''], `"${EXE}" --send-to "d_def" --send "%1"`);
 });
 
-check('从级联切回普通：清掉 shell 与 SubCommands，恢复默认值与 command', () => {
+check('从 v1.2.1 的错误布局切到新级联：清掉 SubCommands 值与 shell 子键', () => {
+  const reg = makeRegistry();
+  // 模拟 v1.2.1 写入的布局
+  reg.keys.set(KEY, { '': undefined, MUIVerb: m.MENU_LABEL, SubCommands: '' });
+  reg.keys.set(`${KEY}\\shell\\all`, { '': '全部在线设备', MUIVerb: '全部在线设备' });
+  reg.keys.set(`${KEY}\\shell\\all\\command`, { '': `"${EXE}" --send "%1"` });
+  reg.apply(m.buildCascadeMenuOps(KEY, EXE, [{ id: 'd_abc', name: '手机', ip: '1.2.3.4' }]));
+  const parent = reg.keys.get(KEY);
+  assert.equal(parent.SubCommands, undefined);
+  assert.equal(reg.keys.has(`${KEY}\\shell`), false);
+  assert.equal(reg.keys.get(`${KEY}\\ExtendedSubCommandsKey\\Shell\\all\\command`)[''], `"${EXE}" --send "%1"`);
+});
+
+check('从级联切回普通：清掉 ExtendedSubCommandsKey、shell 与 SubCommands，恢复默认值与 command', () => {
   const reg = makeRegistry();
   reg.apply(m.buildCascadeMenuOps(KEY, EXE, [{ id: 'd_abc', name: '手机', ip: '1.2.3.4' }]));
   reg.apply(m.buildPlainMenuOps(KEY, EXE, m.MENU_LABEL));
   const parent = reg.keys.get(KEY);
   assert.equal(parent[''], m.MENU_LABEL);
   assert.equal(parent.SubCommands, undefined);
+  assert.equal(parent.ExtendedSubCommandsKey, undefined);
   assert.equal(reg.keys.has(`${KEY}\\shell`), false);
+  assert.equal(reg.keys.has(`${KEY}\\ExtendedSubCommandsKey`), false);
   assert.equal(reg.keys.get(`${KEY}\\command`)[''], `"${EXE}" --send "%1"`);
 });
 
@@ -114,7 +134,7 @@ check('从普通切到级联：默认值与旧 command 被清掉', () => {
   reg.apply(m.buildCascadeMenuOps(KEY, EXE, [{ id: 'd_abc', name: '手机', ip: '1.2.3.4' }]));
   const parent = reg.keys.get(KEY);
   assert.equal(parent[''], undefined);
-  assert.equal(parent.SubCommands, '');
+  assert.equal(parent.SubCommands, undefined);
   assert.equal(reg.keys.has(`${KEY}\\command`), false);
 });
 

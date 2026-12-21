@@ -6,7 +6,8 @@
  */
 
 const MENU_KEY = 'HKCU\\Software\\Classes\\*\\shell\\LanDrop';
-const MENU_SHELL = `${MENU_KEY}\\shell`;
+const MENU_EXT = `${MENU_KEY}\\ExtendedSubCommandsKey`;
+const MENU_SHELL = `${MENU_EXT}\\Shell`;
 const MENU_LABEL = '使用 LanDrop 发送到手机';
 
 function deviceDisplayName(d) {
@@ -27,6 +28,8 @@ function menuSnapshot(devices) {
 function buildPlainMenuOps(key, exe, label) {
   return [
     { op: 'deleteValue', key, name: 'SubCommands' },
+    { op: 'deleteValue', key, name: 'ExtendedSubCommandsKey' },
+    { op: 'deleteKey', key: `${key}\\ExtendedSubCommandsKey` },
     { op: 'deleteKey', key: `${key}\\shell` },
     { op: 'deleteKey', key: `${key}\\command` },
     { op: 'setValue', key, name: null, data: label },
@@ -36,22 +39,30 @@ function buildPlainMenuOps(key, exe, label) {
 }
 
 /**
- * 静态级联子菜单：
- * - 父项不能有默认值（官方文档要求级联父项 Default 为空），只保留 MUIVerb；
- * - SubCommands 为空 REG_SZ（由 main.cjs 用 .reg 导入写入，避免 reg.exe 解析 /d "" 的问题）；
- * - 子项放在 shell 子键下：shell\all（全部在线设备）与 shell\dev_<id>（指定设备）。
+ * 静态级联子菜单（微软文档 ExtendedSubCommandsKey 形态）：
+ * - 父项不能有默认值（官方文档要求级联父项 (Default) 未设置），只保留 MUIVerb / Icon；
+ * - 子项写在 `<key>\ExtendedSubCommandsKey\Shell\<item>` 下，每项 MUIVerb + command 子键；
+ * - 同时把 ExtendedSubCommandsKey 写成一个 REG_SZ 值指向同一子键路径
+ *   （`*\shell\LanDrop\ExtendedSubCommandsKey`，相对 HKCR），兼容只认“值形态”的 Shell 解析；
+ * - 清掉旧版本遗留的 SubCommands 值、`<key>\shell` 与 `<key>\command`。
  */
 function buildCascadeMenuOps(key, exe, devices) {
-  const shell = `${key}\\shell`;
+  const ext = `${key}\\ExtendedSubCommandsKey`;
+  const shell = `${ext}\\Shell`;
   const ops = [
     { op: 'deleteKey', key: `${key}\\command` },
-    { op: 'deleteKey', key: shell },
+    { op: 'deleteKey', key: `${key}\\shell` },
+    { op: 'deleteValue', key, name: 'SubCommands' },
     { op: 'deleteDefault', key },
-    { op: 'setEmpty', key, name: 'SubCommands' },
+    { op: 'deleteKey', key: ext },
+    { op: 'setValue', key, name: 'MUIVerb', data: MENU_LABEL },
+    { op: 'setValue', key, name: 'Icon', data: `"${exe}",0` },
+    { op: 'setValue', key, name: 'MultiSelectModel', data: 'Player' },
+    { op: 'setValue', key, name: 'LanDropExe', data: exe },
+    { op: 'setValue', key, name: 'ExtendedSubCommandsKey', data: ext.replace(/^HKCU\\Software\\Classes\\/i, '') },
   ];
   const allKey = `${shell}\\all`;
   ops.push(
-    { op: 'setValue', key: allKey, name: null, data: '全部在线设备' },
     { op: 'setValue', key: allKey, name: 'MUIVerb', data: '全部在线设备' },
     { op: 'setValue', key: `${allKey}\\command`, name: null, data: `"${exe}" --send "%1"` },
   );
@@ -59,7 +70,6 @@ function buildCascadeMenuOps(key, exe, devices) {
     const label = sanitizeMenuLabel(`${deviceDisplayName(d)}${d.ip ? ` (${d.ip})` : ''}`);
     const k = `${shell}\\dev_${d.id}`;
     ops.push(
-      { op: 'setValue', key: k, name: null, data: label },
       { op: 'setValue', key: k, name: 'MUIVerb', data: label },
       { op: 'setValue', key: `${k}\\command`, name: null, data: `"${exe}" --send-to "${d.id}" --send "%1"` },
     );
@@ -106,6 +116,7 @@ function extractSendTarget(argv) {
 
 module.exports = {
   MENU_KEY,
+  MENU_EXT,
   MENU_SHELL,
   MENU_LABEL,
   deviceDisplayName,

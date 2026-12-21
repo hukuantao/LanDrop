@@ -29,6 +29,8 @@ export function createApi(hub) {
   // ---------- 访问密码 ----------
   router.use((req, res, next) => {
     if (req.path === '/ping') return next();
+    // 本机右键菜单发送只允许回环地址调用，不受访问密码限制
+    if (req.path === '/send-local' && isLoopback(req)) return next();
     if (!config.requirePin || !config.pin) return next();
     const given = req.get('x-pin') || (typeof req.query.pin === 'string' ? req.query.pin : '');
     if (given === config.pin) return next();
@@ -588,6 +590,52 @@ export function createApi(hub) {
     } catch (e) {
       res.status(500).json({ error: '打开失败: ' + e.message });
     }
+  });
+
+  // ---------- 本机文件直接发送（桌面端资源管理器右键菜单，仅本机） ----------
+  router.post('/send-local', async (req, res) => {
+    if (!isLoopback(req)) return res.status(403).json({ error: '仅允许在运行服务的电脑上发送本机文件' });
+    const b = req.body || {};
+    const rawPaths = Array.isArray(b.paths) ? b.paths : typeof b.path === 'string' ? [b.path] : [];
+    const paths = rawPaths.map((p) => String(p || '').trim()).filter(Boolean).slice(0, 500);
+    if (!paths.length) return res.status(400).json({ error: '没有可发送的文件' });
+    const to = b.to === undefined ? 'all' : normalizeEndpoint(b.to);
+    if (!to) return res.status(400).json({ error: '发送目标无效' });
+    if (to === 'pc') return res.status(400).json({ error: '发送目标不能是电脑本身' });
+
+    const files = [];
+    const failed = [];
+    for (const src of paths) {
+      try {
+        const st = await fsp.stat(src);
+        if (!st.isFile()) {
+          failed.push({ path: src, error: '暂不支持发送文件夹' });
+          continue;
+        }
+        const safeName = sanitizeFileName(path.basename(src)) || '未命名文件';
+        const dest = uniqueDestPath(FILES_DIR, safeName);
+        await fsp.copyFile(src, dest);
+        const file = {
+          id: newId('f_'),
+          name: path.basename(dest),
+          size: st.size,
+          mime: mime.lookup(safeName) || 'application/octet-stream',
+          from: 'pc',
+          to,
+          createdAt: Date.now(),
+          downloadedAt: null,
+          storedName: path.basename(dest),
+        };
+        meta.files.push(file);
+        saveMeta();
+        const pub = publicFile(file);
+        hub.broadcast({ type: 'file', file: pub });
+        files.push(pub);
+      } catch (e) {
+        failed.push({ path: src, error: e?.code === 'ENOENT' ? '文件不存在或已被移动' : String(e?.message || e) });
+      }
+    }
+    res.json({ ok: files.length > 0, files, failed });
   });
 
   // ---------- 兜底 ----------

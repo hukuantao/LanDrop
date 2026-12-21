@@ -1,6 +1,7 @@
 // LanDrop Windows 桌面端主进程（Electron，CommonJS 入口）
 const { app, BrowserWindow, Tray, Menu, nativeImage, shell, Notification, ipcMain, clipboard, dialog } = require('electron');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 // 自动更新组件（electron-updater）。未安装时降级为「更新不可用」，不影响应用启动。
 let autoUpdater = null;
@@ -49,6 +50,170 @@ let updateState = {
 };
 /** @type {NodeJS.Timeout | null} */
 let updateTimer = null;
+
+// ───────────────────────── 资源管理器右键菜单（仅安装版） ─────────────────────────
+const CONTEXT_MENU_KEY = 'HKCU\\Software\\Classes\\*\\shell\\LanDrop';
+const CONTEXT_MENU_LABEL = '使用 LanDrop 发送到手机';
+let rendererReady = false;
+/** @type {string[]} */
+let pendingSendPaths = [];
+/** @type {NodeJS.Timeout | null} */
+let sendTimer = null;
+
+function contextMenuSupported() {
+  // 便携版每次运行都会解压到临时目录，注册的路径会失效，因此只支持安装版
+  return process.platform === 'win32' && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE;
+}
+
+function regQuery(key) {
+  try {
+    return execFileSync('reg', ['query', key, '/ve'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
+function isContextMenuRegistered() {
+  if (!contextMenuSupported()) return false;
+  const out = regQuery(`${CONTEXT_MENU_KEY}\\command`);
+  if (!out) return false;
+  const m = out.match(/REG_(?:EXPAND_)?SZ\s+(.*)/);
+  const cmd = (m ? m[1] : '').trim().toLowerCase();
+  return cmd.includes(contextMenuExePath().toLowerCase());
+}
+
+function contextMenuExePath() {
+  return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+}
+
+function registerContextMenu() {
+  if (!contextMenuSupported()) return false;
+  try {
+    const exe = contextMenuExePath();
+    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/ve', '/t', 'REG_SZ', '/d', CONTEXT_MENU_LABEL, '/f'], { windowsHide: true });
+    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/v', 'MUIVerb', '/t', 'REG_SZ', '/d', CONTEXT_MENU_LABEL, '/f'], { windowsHide: true });
+    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/v', 'Icon', '/t', 'REG_SZ', '/d', `"${exe}",0`, '/f'], { windowsHide: true });
+    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/v', 'MultiSelectModel', '/t', 'REG_SZ', '/d', 'Player', '/f'], { windowsHide: true });
+    execFileSync('reg', ['add', `${CONTEXT_MENU_KEY}\\command`, '/ve', '/t', 'REG_SZ', '/d', `"${exe}" --send "%1"`, '/f'], { windowsHide: true });
+    return true;
+  } catch (err) {
+    console.error('[context-menu] register failed:', err?.message || err);
+    return false;
+  }
+}
+
+function unregisterContextMenu() {
+  if (process.platform !== 'win32') return false;
+  try {
+    execFileSync('reg', ['delete', CONTEXT_MENU_KEY, '/f'], { windowsHide: true, stdio: 'ignore' });
+  } catch {
+    /* 本来就不存在 */
+  }
+  return true;
+}
+
+function contextMenuState() {
+  return { supported: contextMenuSupported(), enabled: isContextMenuRegistered() };
+}
+
+/** 从命令行参数中提取 `--send` 后面的文件路径 */
+function extractSendPaths(argv) {
+  const args = Array.isArray(argv) ? argv.slice(1) : [];
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '--send') {
+      for (let j = i + 1; j < args.length; j++) {
+        const p = String(args[j]);
+        if (p.startsWith('--')) break;
+        if (p) out.push(p);
+      }
+      break;
+    }
+    if (a.startsWith('--send=')) {
+      const p = a.slice('--send='.length);
+      if (p) out.push(p);
+    }
+  }
+  return out;
+}
+
+function queueSendPaths(paths) {
+  const valid = (Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && p.trim());
+  if (!valid.length) return;
+  pendingSendPaths.push(...valid);
+  scheduleSendFlush();
+}
+
+function scheduleSendFlush(delay = 180) {
+  if (sendTimer) clearTimeout(sendTimer);
+  sendTimer = setTimeout(() => {
+    sendTimer = null;
+    if (!rendererReady) return; // 页面加载完成后 did-finish-load 会再次触发
+    const batch = pendingSendPaths;
+    pendingSendPaths = [];
+    if (batch.length) void sendPathsToPhone(batch);
+  }, delay);
+}
+
+function notifySendResult(result) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('landrop:send-result', result);
+  }
+  const visible = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized();
+  if (visible) return; // 窗口可见时页面内已有提示，避免重复弹系统通知
+  try {
+    const n = new Notification({
+      title: result.ok ? 'LanDrop 已发送' : 'LanDrop 发送失败',
+      body: result.message || '',
+      icon: iconFile,
+    });
+    n.on('click', () => showWindow());
+    n.show();
+  } catch {
+    /* 系统通知不可用时忽略 */
+  }
+}
+
+async function sendPathsToPhone(paths) {
+  const result = { ok: false, message: '', files: [], failed: [] };
+  if (!serverHandle) {
+    result.message = 'LanDrop 服务尚未启动';
+    notifySendResult(result);
+    return result;
+  }
+  const devices = (serverHandle.hub.deviceList?.() || []).filter((d) => d.online && d.id !== 'pc');
+  if (!devices.length) {
+    result.message = '没有在线的手机，请先用手机扫码连接后再发送';
+    showWindow();
+    notifySendResult(result);
+    return result;
+  }
+  const to = devices.length === 1 ? devices[0].id : 'all';
+  const targetName = to === 'all' ? `全部设备（${devices.length} 台）` : devices[0].name || '手机';
+  try {
+    const res = await fetch(`http://127.0.0.1:${serverHandle.port}/api/send-local`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths, to }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+    result.files = data.files || [];
+    result.failed = data.failed || [];
+    result.ok = result.files.length > 0;
+    if (result.ok) {
+      result.message = `已发送 ${result.files.length} 个文件到「${targetName}」`;
+      if (result.failed.length) result.message += `，${result.failed.length} 个失败：${result.failed[0].error}`;
+    } else {
+      result.message = `发送失败：${result.failed[0]?.error || '未知错误'}`;
+    }
+  } catch (err) {
+    result.message = `发送失败：${String(err?.message || err).split('\n')[0]}`;
+  }
+  notifySendResult(result);
+  return result;
+}
 
 function sendUpdateState() {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -298,7 +463,11 @@ function createWindow() {
     }
   });
   // 页面加载完成后推送一次当前更新状态
-  mainWindow.webContents.on('did-finish-load', () => sendUpdateState());
+  mainWindow.webContents.on('did-finish-load', () => {
+    rendererReady = true;
+    sendUpdateState();
+    if (pendingSendPaths.length) scheduleSendFlush(0);
+  });
 
   const base = `http://127.0.0.1:${serverHandle.port}`;
   void mainWindow.loadURL(`${base}/?view=pc`);
@@ -402,11 +571,26 @@ async function start() {
     await installUpdate();
     return updateState;
   });
+  ipcMain.handle('landrop:get-context-menu', () => contextMenuState());
+  ipcMain.handle('landrop:set-context-menu', (_event, enabled) => {
+    if (enabled) registerContextMenu();
+    else unregisterContextMenu();
+    return contextMenuState();
+  });
 
   setupUpdater();
+
+  // 安装版启动时自动注册资源管理器右键菜单（路径变化时更新）
+  if (contextMenuSupported() && !isContextMenuRegistered()) registerContextMenu();
+  // 首次通过右键菜单启动：处理命令行里的 --send 文件
+  queueSendPaths(extractSendPaths(process.argv));
 }
 
-app.on('second-instance', () => showWindow());
+app.on('second-instance', (_event, commandLine) => {
+  const paths = extractSendPaths(commandLine);
+  if (paths.length) queueSendPaths(paths);
+  else showWindow();
+});
 app.on('before-quit', () => {
   quitting = true;
 });

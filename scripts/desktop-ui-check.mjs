@@ -16,6 +16,8 @@ await ctx.addInitScript(() => {
   window.__landropQuitCalled = 0;
   window.__landropCheckCalled = 0;
   window.__updateCb = null;
+  window.__contextMenuEnabled = false;
+  window.__sendResultCb = null;
   window.landropDesktop = {
     isDesktop: true,
     quit: () => {
@@ -49,6 +51,17 @@ await ctx.addInitScript(() => {
       window.__updateCb = cb;
       return () => {
         window.__updateCb = null;
+      };
+    },
+    getContextMenuState: async () => ({ supported: true, enabled: window.__contextMenuEnabled }),
+    setContextMenu: async (enabled) => {
+      window.__contextMenuEnabled = !!enabled;
+      return { supported: true, enabled: !!enabled };
+    },
+    onSendResult: (cb) => {
+      window.__sendResultCb = cb;
+      return () => {
+        window.__sendResultCb = null;
       };
     },
   };
@@ -96,6 +109,29 @@ if ((await checkBtn.count()) > 0) {
   const status = (await page.textContent('.update-status')) || '';
   check('点击检查更新调用主进程并显示结果', called === 1 && status.includes('已是最新版本'), `called=${called}, status=${status.trim()}`);
 }
+
+// 设置页：右键发送到手机卡片
+check('设置页显示「右键发送到手机」卡片', cardText.includes('右键发送到手机'));
+const menuBtn = page.locator('button', { hasText: '启用右键菜单' });
+check('显示「启用右键菜单」按钮', (await menuBtn.count()) > 0);
+if ((await menuBtn.count()) > 0) {
+  await menuBtn.first().click();
+  await page.waitForTimeout(300);
+  const enabled = await page.evaluate(() => window.__contextMenuEnabled);
+  const removeBtn = page.locator('button', { hasText: '移除右键菜单' });
+  check('点击后启用右键菜单', enabled === true && (await removeBtn.count()) > 0, `enabled=${enabled}`);
+}
+await page.evaluate(() =>
+  window.__sendResultCb?.({
+    ok: true,
+    message: '已发送 1 个文件到「我的手机」',
+    files: [{ id: 'f_x', name: 'a.txt', size: 1 }],
+    failed: [],
+  }),
+);
+await page.waitForTimeout(300);
+const toastText = (await page.textContent('.toasts')) || '';
+check('收到发送结果时显示提示', toastText.includes('已发送 1 个文件到「我的手机」'), toastText.trim().slice(0, 60));
 
 await page.screenshot({ path: path.join(OUT, 'pc-desktop.png') });
 check('无控制台错误', errors.length === 0, errors.join(' | '));

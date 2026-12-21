@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import WebSocket from 'ws';
 
 const BASE = process.argv[2] || 'http://127.0.0.1:8787';
@@ -250,6 +251,31 @@ async function main() {
   // 12. open-folder errors
   r = await req('/api/open-folder', { method: 'POST', body: { fileId: 'nope' } });
   check('open-folder unknown file 404', r.status === 404, `status=${r.status}`);
+
+  // 12.5 send-local（桌面端资源管理器右键菜单发送本机文件）
+  const localSrc = path.join(os.tmpdir(), `landrop-send-${Date.now()}.txt`);
+  fs.writeFileSync(localSrc, 'hello from local');
+  r = await req('/api/send-local', { method: 'POST', body: { paths: [localSrc], to: devId } });
+  check(
+    'send-local copies and broadcasts local file',
+    r.status === 200 && r.json?.ok === true && r.json?.files?.length === 1 && r.json.files[0].from === 'pc' && r.json.files[0].to === devId,
+    `status=${r.status} files=${r.json?.files?.length}`,
+  );
+  const localSent = r.json?.files?.[0];
+  if (localSent) {
+    const dl = await req(`/api/files/${localSent.id}/download`, { raw: true });
+    check('send-local file content downloadable', dl.status === 200 && dl.buf.toString() === 'hello from local', `status=${dl.status}`);
+    await req(`/api/files/${localSent.id}?disk=1`, { method: 'DELETE' });
+  }
+  r = await req('/api/send-local', { method: 'POST', body: { paths: [path.join(os.tmpdir(), `landrop-missing-${Date.now()}.txt`)], to: 'all' } });
+  check('send-local reports missing file', r.status === 200 && r.json?.ok === false && r.json?.failed?.length === 1, `status=${r.status}`);
+  r = await req('/api/send-local', { method: 'POST', body: { paths: [] } });
+  check('send-local rejects empty paths', r.status === 400, `status=${r.status}`);
+  try {
+    fs.unlinkSync(localSrc);
+  } catch {
+    /* ignore */
+  }
 
   pc.ws.close();
   dev.ws.close();

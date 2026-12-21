@@ -1,6 +1,6 @@
 {
   "name": "landrop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "LanDrop - 局域网文件共享（Windows 桌面端 + 手机网页端）",
@@ -87,6 +87,7 @@
       "uninstallerIcon": "desktop/build/icon.ico",
       "installerHeaderIcon": "desktop/build/icon.ico",
       "runAfterFinish": true,
+      "include": "installer.nsh",
       "artifactName": "LanDrop-Setup-${version}.${ext}"
     },
     "portable": {

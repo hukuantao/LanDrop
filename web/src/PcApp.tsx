@@ -8,7 +8,7 @@ import { Logo } from './components/Logo';
 import { QrModal } from './components/QrModal';
 import { SharedBrowser } from './components/SharedBrowser';
 import { PreviewOverlay } from './components/PreviewOverlay';
-import type { UpdateState } from './desktop';
+import type { ContextMenuState, UpdateState } from './desktop';
 
 type PcTab = 'inbox' | 'sent' | 'shared' | 'text' | 'settings';
 
@@ -55,6 +55,16 @@ export function PcApp({ state, setState, refresh, uploader, wsUploads, wsOnline,
       window.removeEventListener('drop', prevent);
     };
   }, []);
+
+  // 桌面端右键菜单 / 命令行 --send 的发送结果提示
+  useEffect(() => {
+    const d = window.landropDesktop;
+    if (!d?.onSendResult) return;
+    return d.onSendResult((r) => {
+      if (!r?.message) return;
+      toast(r.message, r.ok ? 'success' : 'error');
+    });
+  }, [toast]);
 
   const dropProps = (to: string) => ({
     onDragOver: (e: DragEvent) => {
@@ -705,6 +715,7 @@ function PcSettings({
         </div>
 
         {isDesktop && <PcUpdateCard />}
+        {isDesktop && <PcContextMenuCard toast={toast} />}
 
         <div className="settings-actions">
           <button className="btn btn-primary btn-lg" disabled={saving} onClick={() => void save()}>
@@ -794,6 +805,64 @@ function PcUpdateCard() {
           <div className="update-bar-inner" style={{ width: `${Math.min(100, Math.max(0, upd?.percent || 0))}%` }} />
         </div>
       )}
+    </div>
+  );
+}
+
+function PcContextMenuCard({ toast }: { toast: ToastFn }) {
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const d = window.landropDesktop;
+    if (!d?.getContextMenuState) return;
+    let alive = true;
+    void d
+      .getContextMenuState()
+      .then((s) => {
+        if (alive) setMenu(s);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const toggle = async () => {
+    const d = window.landropDesktop;
+    if (!d?.setContextMenu || busy || !menu) return;
+    setBusy(true);
+    try {
+      const next = await d.setContextMenu(!menu.enabled);
+      setMenu(next);
+      toast(next.enabled ? '已启用右键发送到手机' : '已移除右键发送到手机', 'success');
+    } catch (e: any) {
+      toast(e?.message || '操作失败', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const enabled = !!menu?.enabled;
+  const supported = !!menu?.supported;
+
+  return (
+    <div className="set-card">
+      <div className="set-title">右键发送到手机</div>
+      <div className="set-desc">
+        在资源管理器里选中文件后右键，选择「使用 LanDrop 发送到手机」，文件会直接发送到在线的手机（Windows 11
+        中位于「显示更多选项」菜单）。暂不支持直接发送文件夹。
+      </div>
+      <div className="update-row">
+        <span className={`update-status ${enabled ? 'downloaded' : ''}`}>
+          {!supported ? '仅安装版可用' : enabled ? '已启用' : '未启用'}
+        </span>
+        <div className="update-actions">
+          <button className="btn btn-sm" disabled={!supported || busy} onClick={() => void toggle()}>
+            {enabled ? '移除右键菜单' : '启用右键菜单'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

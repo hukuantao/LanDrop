@@ -11,6 +11,18 @@ export interface UpdateState {
   checkedAt: number | null;
 }
 
+export interface ContextMenuState {
+  supported: boolean;
+  enabled: boolean;
+}
+
+export interface SendResult {
+  ok: boolean;
+  message: string;
+  files: { id: string; name: string; size: number }[];
+  failed: { path: string; error: string }[];
+}
+
 declare global {
   interface Window {
     landropDesktop?: {
@@ -22,6 +34,9 @@ declare global {
       checkForUpdates: () => Promise<UpdateState>;
       installUpdate: () => Promise<UpdateState>;
       onUpdateState: (cb: (state: UpdateState) => void) => () => void;
+      getContextMenuState: () => Promise<ContextMenuState>;
+      setContextMenu: (enabled: boolean) => Promise<ContextMenuState>;
+      onSendResult: (cb: (result: SendResult) => void) => () => void;
     };
   }
 }

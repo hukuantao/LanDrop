@@ -14,6 +14,7 @@ import {
   normalizeEndpoint,
   sanitizeFileName,
   sanitizeDeviceName,
+  normalizeIp,
   contentDisposition,
   getLanAddresses,
   isLoopback,
@@ -66,15 +67,30 @@ export function createApi(hub) {
     if (!isPlainId(id) || id === 'pc' || id === 'all') return res.status(400).json({ error: 'deviceId 无效' });
     const name = sanitizeDeviceName(b.name) || '手机';
     const type = ['android', 'ios', 'mobile', 'other'].includes(b.type) ? b.type : 'other';
+    const ip = normalizeIp(req.socket?.remoteAddress || req.ip);
     let d = meta.devices.find((x) => x.id === id);
     if (d) {
       d.name = name;
       d.type = type;
+      if (ip) d.ip = ip;
       d.lastSeen = Date.now();
     } else {
-      d = { id, name, type, createdAt: Date.now(), lastSeen: Date.now() };
+      d = { id, name, type, ip, createdAt: Date.now(), lastSeen: Date.now() };
       meta.devices.push(d);
     }
+    saveMeta();
+    hub.broadcastDevices();
+    res.json({ device: { ...d, online: hub.isOnline(id) } });
+  });
+
+  // 修改设备备注名（空字符串表示清除备注，恢复显示设备自己的名称）
+  router.patch('/devices/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    const d = meta.devices.find((x) => x.id === id);
+    if (!d) return res.status(404).json({ error: '设备不存在' });
+    const remark = sanitizeDeviceName(req.body?.remark ?? '');
+    if (remark) d.remark = remark;
+    else delete d.remark;
     saveMeta();
     hub.broadcastDevices();
     res.json({ device: { ...d, online: hub.isOnline(id) } });

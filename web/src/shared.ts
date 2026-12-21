@@ -20,7 +20,8 @@ export type AppCommon = {
 export function deviceName(state: AppState, id: string): string {
   if (id === 'pc') return '电脑';
   if (id === 'all') return '全部设备';
-  return state.devices.find((d) => d.id === id)?.name || '未知设备';
+  const d = state.devices.find((x) => x.id === id);
+  return d?.remark || d?.name || '未知设备';
 }
 
 export function iconForKind(kind: FileKind): IconName {

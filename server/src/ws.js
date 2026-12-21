@@ -1,6 +1,7 @@
 import { WebSocketServer } from 'ws';
 import { meta, saveMeta } from './store.js';
 import { config } from './config.js';
+import { normalizeIp } from './util.js';
 
 /**
  * WebSocket 连接中心：维护设备在线状态，向所有客户端广播事件。
@@ -12,6 +13,8 @@ export function createHub(server) {
   const conns = new Map();
   /** @type {Map<string, Set<import('ws').WebSocket>>} */
   const byDevice = new Map();
+  /** 设备列表变化时的监听器（桌面端用来同步资源管理器右键菜单） */
+  const deviceListeners = new Set();
 
   function isOnline(deviceId) {
     const s = byDevice.get(deviceId);
@@ -58,6 +61,13 @@ export function createHub(server) {
 
   function broadcastDevices() {
     broadcast({ type: 'devices', devices: deviceList(), pcOnline: isOnline('pc') });
+    for (const fn of deviceListeners) {
+      try {
+        fn();
+      } catch {
+        /* ignore */
+      }
+    }
   }
 
   wss.on('connection', (ws, req) => {
@@ -91,7 +101,12 @@ export function createHub(server) {
 
     if (role === 'device') {
       const d = meta.devices.find((x) => x.id === deviceId);
-      if (d) d.lastSeen = Date.now();
+      if (d) {
+        d.lastSeen = Date.now();
+        const ip = normalizeIp(req.socket?.remoteAddress);
+        if (ip) d.ip = ip;
+        saveMeta();
+      }
     }
 
     // 初始快照
@@ -164,6 +179,11 @@ export function createHub(server) {
     isOnline,
     deviceList,
     broadcastDevices,
+    onDevicesChange(fn) {
+      if (typeof fn !== 'function') return () => {};
+      deviceListeners.add(fn);
+      return () => deviceListeners.delete(fn);
+    },
     close: () => {
       clearInterval(hb);
       try {

@@ -44,6 +44,15 @@ export function sanitizeDeviceName(input) {
   return s.slice(0, 24);
 }
 
+/** 规范化连接来源 IP：去掉 IPv4 映射前缀，统一本机回环地址 */
+export function normalizeIp(addr) {
+  let a = String(addr ?? '').trim();
+  if (!a) return '';
+  if (a.startsWith('::ffff:')) a = a.slice(7);
+  if (a === '::1') a = '127.0.0.1';
+  return a.slice(0, 64);
+}
+
 export function contentDisposition(filename, inline = false) {
   const fallback = String(filename).replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'file';
   const encoded = encodeURIComponent(String(filename)).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());

@@ -43,6 +43,31 @@ export function PcApp({ state, setState, refresh, uploader, wsUploads, wsOnline,
     sendFiles(files, pendingToRef.current);
   };
 
+  const renameDevice = async (id: string, remark: string) => {
+    try {
+      const r = await api<{ device: Device }>(`/api/devices/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: { remark },
+      });
+      setState((s) =>
+        s ? { ...s, devices: s.devices.map((d) => (d.id === id ? { ...d, remark: r.device.remark } : d)) } : s,
+      );
+      toast(remark ? `已修改备注为「${remark}」` : '已清除备注名', 'success');
+    } catch (e: any) {
+      toast(e?.message || '修改备注失败', 'error');
+    }
+  };
+
+  const removeDevice = async (id: string) => {
+    try {
+      await api(`/api/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setState((s) => (s ? { ...s, devices: s.devices.filter((d) => d.id !== id) } : s));
+      toast('已移除离线设备', 'success');
+    } catch (e: any) {
+      toast(e?.message || '移除设备失败', 'error');
+    }
+  };
+
   useEffect(() => {
     const prevent = (e: Event) => {
       const de = e as unknown as DragEvent;
@@ -143,6 +168,8 @@ export function PcApp({ state, setState, refresh, uploader, wsUploads, wsOnline,
                 dragOver={dragOver === d.id}
                 dropProps={dropProps(d.id)}
                 onPick={() => pickFilesFor(d.id)}
+                onRename={(remark) => void renameDevice(d.id, remark)}
+                onRemove={() => void removeDevice(d.id)}
               />
             ))}
             <button
@@ -302,30 +329,89 @@ function DeviceCard({
   dragOver,
   dropProps,
   onPick,
+  onRename,
+  onRemove,
 }: {
   device: Device;
   dragOver: boolean;
   dropProps: any;
   onPick: () => void;
+  onRename: (remark: string) => void;
+  onRemove: () => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState('');
+  const displayName = device.remark || device.name;
+
+  const startEdit = () => {
+    setValue(device.remark || '');
+    setEditing(true);
+  };
+  const save = () => {
+    onRename(value.trim());
+    setEditing(false);
+  };
+
   return (
-    <button
+    <div
       className={`device-card ${dragOver ? 'drag' : ''} ${device.online ? '' : 'offline'}`}
-      onClick={onPick}
-      title={device.online ? '点击选择文件发送，或把文件拖到这里' : '该设备当前未在线'}
       {...dropProps}
     >
-      <span className={`avatar ${device.type === 'ios' ? 'ios' : 'android'}`}>
-        <Icon name="phone" size={17} />
-      </span>
-      <span className="device-info">
-        <span className="device-name">
-          {device.name}
-          <span className={`dot ${device.online ? 'on' : 'off'}`} />
+      <button
+        type="button"
+        className="device-main"
+        onClick={onPick}
+        title={device.online ? '点击选择文件发送，或把文件拖到这里' : '该设备当前未在线'}
+      >
+        <span className={`avatar ${device.type === 'ios' ? 'ios' : 'android'}`}>
+          <Icon name="phone" size={17} />
         </span>
-        <span className="device-meta">{device.online ? '在线 · 点击或拖入文件发送' : '离线'}</span>
+        <span className="device-info">
+          <span className="device-name">
+            {displayName}
+            <span className={`dot ${device.online ? 'on' : 'off'}`} />
+          </span>
+          <span className="device-meta">
+            {device.online ? '在线' : '离线'}
+            {device.ip ? ` · ${device.ip}` : ''}
+            {device.online ? ' · 点击或拖入文件发送' : ''}
+          </span>
+          {device.remark && <span className="device-sub">设备名：{device.name}</span>}
+        </span>
+      </button>
+      <span className="device-actions">
+        <button type="button" className="device-action" title="修改备注名" onClick={startEdit}>
+          <Icon name="edit" size={13} />
+        </button>
+        {!device.online && (
+          <button type="button" className="device-action danger" title="移除离线设备" onClick={onRemove}>
+            <Icon name="trash" size={13} />
+          </button>
+        )}
       </span>
-    </button>
+      {editing && (
+        <div className="device-edit">
+          <input
+            autoFocus
+            className="input"
+            value={value}
+            maxLength={24}
+            placeholder={`备注名（留空显示「${device.name}」）`}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') save();
+              if (e.key === 'Escape') setEditing(false);
+            }}
+          />
+          <button type="button" className="btn btn-sm btn-primary" onClick={save}>
+            保存
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => setEditing(false)}>
+            取消
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

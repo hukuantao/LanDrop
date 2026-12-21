@@ -1,6 +1,10 @@
 export type Device = {
   id: string;
   name: string;
+  /** 电脑端给设备设置的备注名（空/未设置时显示 name） */
+  remark?: string;
+  /** 设备最近一次连接时的局域网 IP */
+  ip?: string;
   type: string;
   createdAt: number;
   lastSeen: number;

@@ -72,8 +72,23 @@ async function main() {
   const devId = 'd_test' + crypto.randomBytes(4).toString('hex');
   r = await req('/api/hello', { method: 'POST', body: { deviceId: devId, name: '测试手机', type: 'android' } });
   check('hello registers device', r.status === 200 && r.json?.device?.id === devId && r.json?.device?.name === '测试手机');
+  check('hello records device ip', typeof r.json?.device?.ip === 'string' && r.json.device.ip.length > 0, `ip=${r.json?.device?.ip}`);
   r = await req('/api/state');
   check('device appears in state', r.json.devices.some((d) => d.id === devId && d.name === '测试手机'));
+  r = await req(`/api/devices/${devId}`, { method: 'PATCH', body: { remark: '我的测试机' } });
+  check('device remark can be set', r.status === 200 && r.json?.device?.remark === '我的测试机', `status=${r.status} remark=${r.json?.device?.remark}`);
+  r = await req('/api/state');
+  check('device remark appears in state', r.json.devices.find((d) => d.id === devId)?.remark === '我的测试机');
+  r = await req('/api/hello', { method: 'POST', body: { deviceId: devId, name: '改名后的手机', type: 'android' } });
+  check(
+    'hello keeps remark and updates name',
+    r.status === 200 && r.json?.device?.remark === '我的测试机' && r.json?.device?.name === '改名后的手机',
+    `name=${r.json?.device?.name} remark=${r.json?.device?.remark}`,
+  );
+  r = await req(`/api/devices/${devId}`, { method: 'PATCH', body: { remark: '' } });
+  check('device remark can be cleared', r.status === 200 && !r.json?.device?.remark);
+  r = await req('/api/devices/not_exist', { method: 'PATCH', body: { remark: 'x' } });
+  check('device remark unknown device 404', r.status === 404, `status=${r.status}`);
 
   // 3. websocket
   const pc = await openWs('deviceId=pc');
@@ -83,6 +98,8 @@ async function main() {
   check('pcOnline true with pc ws', r.json.pcOnline === true);
   check('device online in list', r.json.devices.find((d) => d.id === devId)?.online === true);
   check('devices broadcast on connect', pc.events.some((e) => e.type === 'devices'));
+  r = await req(`/api/devices/${devId}`, { method: 'DELETE' });
+  check('cannot delete online device', r.status === 409, `status=${r.status}`);
 
   // 4. upload with resume
   const payload = crypto.randomBytes(9 * 1024 * 1024 + 123);

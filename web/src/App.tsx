@@ -147,7 +147,8 @@ export default function App() {
         const f: FileItem = msg.file;
         setState((s) => (s ? { ...s, files: [...s.files.filter((x) => x.id !== f.id), f] } : s));
         if (f.to === me && f.from !== me) {
-          const sender = f.from === 'pc' ? '电脑' : stateRef.current?.devices.find((d) => d.id === f.from)?.name || '设备';
+          const sd = stateRef.current?.devices.find((d) => d.id === f.from);
+          const sender = f.from === 'pc' ? '电脑' : sd?.remark || sd?.name || '设备';
           toast(`收到来自「${sender}」的文件：${f.name}`, 'success');
         }
         break;
@@ -162,7 +163,8 @@ export default function App() {
         const m: TextMsg = msg.message;
         setState((s) => (s ? { ...s, messages: [...s.messages.filter((x) => x.id !== m.id), m] } : s));
         if (m.to === me && m.from !== me) {
-          const sender = m.from === 'pc' ? '电脑' : stateRef.current?.devices.find((d) => d.id === m.from)?.name || '设备';
+          const md = stateRef.current?.devices.find((d) => d.id === m.from);
+          const sender = m.from === 'pc' ? '电脑' : md?.remark || md?.name || '设备';
           toast(`收到来自「${sender}」的文字消息`, 'info');
         }
         break;

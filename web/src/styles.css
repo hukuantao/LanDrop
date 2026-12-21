@@ -781,6 +781,7 @@ code {
 .device-card {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 11px;
   width: 100%;
   padding: 10px 11px;
@@ -857,6 +858,73 @@ code {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.device-main {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.device-actions {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.device-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.device-action:hover {
+  color: var(--primary);
+  border-color: var(--border);
+  background: var(--bg-2);
+}
+
+.device-action.danger:hover {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(220, 38, 38, 0.06);
+}
+
+.device-sub {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-edit {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.device-edit .input {
+  flex: 1;
+  min-width: 0;
 }
 
 /* ---------- Tabs ---------- */

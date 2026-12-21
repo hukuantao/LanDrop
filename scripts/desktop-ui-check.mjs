@@ -73,6 +73,14 @@ page.on('console', (m) => {
 });
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}`));
 
+// 预置一台离线设备，用于检查设备列表（IP、备注名、移除）
+const uiDevId = 'd_uitest' + Date.now().toString(36);
+await fetch(`${BASE}/api/hello`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ deviceId: uiDevId, name: '界面测试手机', type: 'android' }),
+});
+
 let pass = 0;
 let fail = 0;
 function check(name, ok, detail = '') {
@@ -93,6 +101,30 @@ if ((await quitBtn.count()) > 0) {
   await page.waitForTimeout(300);
   const n = await page.evaluate(() => window.__landropQuitCalled);
   check('点击退出调用 landropDesktop.quit', n === 1, `called=${n}`);
+}
+
+// 设备列表：显示 IP 与离线状态、修改备注名、移除离线设备
+const uiCard = page.locator('.device-card', { hasText: '界面测试手机' }).first();
+await uiCard.waitFor({ timeout: 5000 }).catch(() => {});
+const uiCardText = (await uiCard.count()) > 0 ? ((await uiCard.textContent()) || '') : '';
+check('设备列表显示 IP 信息', uiCardText.includes('127.0.0.1'), uiCardText.trim());
+check('离线设备显示离线状态与移除按钮', uiCardText.includes('离线') && (await uiCard.locator('button[title="移除离线设备"]').count()) === 1);
+if ((await uiCard.count()) > 0) {
+  await uiCard.locator('button[title="修改备注名"]').click();
+  await page.waitForTimeout(150);
+  const remarkInput = uiCard.locator('.device-edit .input');
+  await remarkInput.fill('我的备用机');
+  await uiCard.locator('button', { hasText: '保存' }).click();
+  await page.waitForTimeout(400);
+  const renamedText = (await uiCard.textContent()) || '';
+  check('修改备注名后设备卡片更新', renamedText.includes('我的备用机') && renamedText.includes('设备名：界面测试手机'), renamedText.trim());
+  const st = await (await fetch(`${BASE}/api/state`)).json();
+  check('备注名保存到服务端', st.devices?.find((d) => d.id === uiDevId)?.remark === '我的备用机');
+  await uiCard.locator('button[title="移除离线设备"]').click();
+  await page.waitForTimeout(400);
+  const gone = await page.locator('.device-card', { hasText: '界面测试手机' }).count();
+  const st2 = await (await fetch(`${BASE}/api/state`)).json();
+  check('移除离线设备后卡片消失', gone === 0 && !st2.devices?.some((d) => d.id === uiDevId), `cards=${gone}`);
 }
 
 // 设置页：软件更新卡片与手动检查更新
@@ -137,5 +169,6 @@ await page.screenshot({ path: path.join(OUT, 'pc-desktop.png') });
 check('无控制台错误', errors.length === 0, errors.join(' | '));
 
 console.log(`\n${pass} passed, ${fail} failed`);
+await fetch(`${BASE}/api/devices/${uiDevId}`, { method: 'DELETE' }).catch(() => {});
 await browser.close();
 process.exit(fail ? 1 : 0);

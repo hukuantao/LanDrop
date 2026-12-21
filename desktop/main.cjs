@@ -53,48 +53,127 @@ let updateTimer = null;
 
 // ───────────────────────── 资源管理器右键菜单（仅安装版） ─────────────────────────
 const CONTEXT_MENU_KEY = 'HKCU\\Software\\Classes\\*\\shell\\LanDrop';
+const CONTEXT_MENU_SHELL = `${CONTEXT_MENU_KEY}\\shell`;
 const CONTEXT_MENU_LABEL = '使用 LanDrop 发送到手机';
 let rendererReady = false;
-/** @type {string[]} */
-let pendingSendPaths = [];
+/** @type {{ paths: string[], to: string }[]} */
+let pendingSends = [];
 /** @type {NodeJS.Timeout | null} */
 let sendTimer = null;
+/** 上次写入右键子菜单时的在线设备快照 */
+let lastMenuSnapshot = null;
 
 function contextMenuSupported() {
   // 便携版每次运行都会解压到临时目录，注册的路径会失效，因此只支持安装版
   return process.platform === 'win32' && app.isPackaged && !process.env.PORTABLE_EXECUTABLE_FILE;
 }
 
-function regQuery(key) {
+function regQueryAll(key) {
   try {
-    return execFileSync('reg', ['query', key, '/ve'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    return execFileSync('reg', ['query', key], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch {
     return null;
   }
 }
 
+function regAdd(key, valueName, data, type = 'REG_SZ') {
+  const args = ['add', key, valueName ? '/v' : '/ve'];
+  if (valueName) args.push(valueName);
+  args.push('/t', type, '/d', data, '/f');
+  execFileSync('reg', args, { windowsHide: true });
+}
+
+function regDelete(key) {
+  try {
+    execFileSync('reg', ['delete', key, '/f'], { windowsHide: true, stdio: 'ignore' });
+  } catch {
+    /* 本来就不存在 */
+  }
+}
+
 function isContextMenuRegistered() {
   if (!contextMenuSupported()) return false;
-  const out = regQuery(`${CONTEXT_MENU_KEY}\\command`);
+  const out = regQueryAll(CONTEXT_MENU_KEY);
   if (!out) return false;
-  const m = out.match(/REG_(?:EXPAND_)?SZ\s+(.*)/);
-  const cmd = (m ? m[1] : '').trim().toLowerCase();
-  return cmd.includes(contextMenuExePath().toLowerCase());
+  return out.toLowerCase().includes(contextMenuExePath().toLowerCase());
 }
 
 function contextMenuExePath() {
   return process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
 }
 
+/** 当前在线的手机设备 */
+function onlineDevices() {
+  return (serverHandle?.hub?.deviceList?.() || []).filter((d) => d.online && d.id !== 'pc');
+}
+
+function deviceDisplayName(d) {
+  return String(d?.remark || d?.name || '手机');
+}
+
+function sanitizeMenuLabel(text) {
+  return String(text || '').replace(/[\u0000-\u001f\u007f"]/g, '').replace(/\s+/g, ' ').trim().slice(0, 48) || '手机';
+}
+
+function menuSnapshot(devices) {
+  return JSON.stringify(devices.map((d) => [d.id, deviceDisplayName(d), d.ip || '']));
+}
+
+/** 写入右键菜单项：有在线设备时是设备子菜单，没有时是普通发送项 */
+function writeContextMenuVerbs(devices) {
+  const exe = contextMenuExePath();
+  // 升级自旧版时清理旧结构的命令键与子菜单
+  regDelete(`${CONTEXT_MENU_KEY}\\command`);
+  regDelete(CONTEXT_MENU_SHELL);
+  if (!devices.length) {
+    try {
+      execFileSync('reg', ['delete', CONTEXT_MENU_KEY, '/v', 'SubCommands', '/f'], { windowsHide: true, stdio: 'ignore' });
+    } catch {
+      /* 本来就没有 */
+    }
+    regAdd(`${CONTEXT_MENU_KEY}\\command`, null, `"${exe}" --send "%1"`);
+    return;
+  }
+  // 静态级联子菜单：SubCommands="" + shell 子键
+  regAdd(CONTEXT_MENU_KEY, 'SubCommands', '');
+  const allKey = `${CONTEXT_MENU_SHELL}\\all`;
+  regAdd(allKey, null, '全部在线设备');
+  regAdd(allKey, 'MUIVerb', '全部在线设备');
+  regAdd(`${allKey}\\command`, null, `"${exe}" --send "%1"`);
+  for (const d of devices) {
+    const label = sanitizeMenuLabel(`${deviceDisplayName(d)}${d.ip ? ` (${d.ip})` : ''}`);
+    const key = `${CONTEXT_MENU_SHELL}\\dev_${d.id}`;
+    regAdd(key, null, label);
+    regAdd(key, 'MUIVerb', label);
+    regAdd(`${key}\\command`, null, `"${exe}" --send-to "${d.id}" --send "%1"`);
+  }
+}
+
+function syncContextMenuDevices() {
+  if (!contextMenuSupported() || !isContextMenuRegistered()) return;
+  const devices = onlineDevices();
+  const snap = menuSnapshot(devices);
+  if (snap === lastMenuSnapshot) return;
+  try {
+    writeContextMenuVerbs(devices);
+    lastMenuSnapshot = snap;
+  } catch (err) {
+    console.error('[context-menu] sync failed:', err?.message || err);
+  }
+}
+
 function registerContextMenu() {
   if (!contextMenuSupported()) return false;
   try {
     const exe = contextMenuExePath();
-    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/ve', '/t', 'REG_SZ', '/d', CONTEXT_MENU_LABEL, '/f'], { windowsHide: true });
-    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/v', 'MUIVerb', '/t', 'REG_SZ', '/d', CONTEXT_MENU_LABEL, '/f'], { windowsHide: true });
-    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/v', 'Icon', '/t', 'REG_SZ', '/d', `"${exe}",0`, '/f'], { windowsHide: true });
-    execFileSync('reg', ['add', CONTEXT_MENU_KEY, '/v', 'MultiSelectModel', '/t', 'REG_SZ', '/d', 'Player', '/f'], { windowsHide: true });
-    execFileSync('reg', ['add', `${CONTEXT_MENU_KEY}\\command`, '/ve', '/t', 'REG_SZ', '/d', `"${exe}" --send "%1"`, '/f'], { windowsHide: true });
+    regAdd(CONTEXT_MENU_KEY, null, CONTEXT_MENU_LABEL);
+    regAdd(CONTEXT_MENU_KEY, 'MUIVerb', CONTEXT_MENU_LABEL);
+    regAdd(CONTEXT_MENU_KEY, 'Icon', `"${exe}",0`);
+    regAdd(CONTEXT_MENU_KEY, 'MultiSelectModel', 'Player');
+    regAdd(CONTEXT_MENU_KEY, 'LanDropExe', exe);
+    const devices = onlineDevices();
+    writeContextMenuVerbs(devices);
+    lastMenuSnapshot = menuSnapshot(devices);
     return true;
   } catch (err) {
     console.error('[context-menu] register failed:', err?.message || err);
@@ -104,11 +183,8 @@ function registerContextMenu() {
 
 function unregisterContextMenu() {
   if (process.platform !== 'win32') return false;
-  try {
-    execFileSync('reg', ['delete', CONTEXT_MENU_KEY, '/f'], { windowsHide: true, stdio: 'ignore' });
-  } catch {
-    /* 本来就不存在 */
-  }
+  regDelete(CONTEXT_MENU_KEY);
+  lastMenuSnapshot = null;
   return true;
 }
 
@@ -138,10 +214,28 @@ function extractSendPaths(argv) {
   return out;
 }
 
-function queueSendPaths(paths) {
+/** 从命令行参数中提取 `--send-to` 指定的设备 ID */
+function extractSendTarget(argv) {
+  const args = Array.isArray(argv) ? argv.slice(1) : [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    let v = '';
+    if (a === '--send-to') v = String(args[i + 1] || '');
+    else if (a.startsWith('--send-to=')) v = a.slice('--send-to='.length);
+    else continue;
+    v = v.trim();
+    return /^[A-Za-z0-9_-]{1,64}$/.test(v) && v !== 'pc' && v !== 'all' ? v : '';
+  }
+  return '';
+}
+
+function queueSendPaths(paths, to = '') {
   const valid = (Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && p.trim());
   if (!valid.length) return;
-  pendingSendPaths.push(...valid);
+  const target = typeof to === 'string' ? to : '';
+  const existing = pendingSends.find((x) => x.to === target);
+  if (existing) existing.paths.push(...valid);
+  else pendingSends.push({ paths: valid, to: target });
   scheduleSendFlush();
 }
 
@@ -150,9 +244,9 @@ function scheduleSendFlush(delay = 180) {
   sendTimer = setTimeout(() => {
     sendTimer = null;
     if (!rendererReady) return; // 页面加载完成后 did-finish-load 会再次触发
-    const batch = pendingSendPaths;
-    pendingSendPaths = [];
-    if (batch.length) void sendPathsToPhone(batch);
+    const batch = pendingSends;
+    pendingSends = [];
+    for (const item of batch) void sendPathsToPhone(item.paths, item.to);
   }, delay);
 }
 
@@ -175,22 +269,36 @@ function notifySendResult(result) {
   }
 }
 
-async function sendPathsToPhone(paths) {
+async function sendPathsToPhone(paths, toDeviceId = '') {
   const result = { ok: false, message: '', files: [], failed: [] };
   if (!serverHandle) {
     result.message = 'LanDrop 服务尚未启动';
     notifySendResult(result);
     return result;
   }
-  const devices = (serverHandle.hub.deviceList?.() || []).filter((d) => d.online && d.id !== 'pc');
+  const devices = onlineDevices();
   if (!devices.length) {
     result.message = '没有在线的手机，请先用手机扫码连接后再发送';
     showWindow();
     notifySendResult(result);
     return result;
   }
-  const to = devices.length === 1 ? devices[0].id : 'all';
-  const targetName = to === 'all' ? `全部设备（${devices.length} 台）` : devices[0].name || '手机';
+  let to;
+  let targetName;
+  if (toDeviceId) {
+    const target = devices.find((d) => d.id === toDeviceId);
+    if (!target) {
+      const known = (serverHandle.hub.deviceList?.() || []).find((d) => d.id === toDeviceId);
+      result.message = `设备「${known ? deviceDisplayName(known) : '指定设备'}」当前不在线，无法发送`;
+      notifySendResult(result);
+      return result;
+    }
+    to = target.id;
+    targetName = deviceDisplayName(target);
+  } else {
+    to = devices.length === 1 ? devices[0].id : 'all';
+    targetName = to === 'all' ? `全部设备（${devices.length} 台）` : deviceDisplayName(devices[0]);
+  }
   try {
     const res = await fetch(`http://127.0.0.1:${serverHandle.port}/api/send-local`, {
       method: 'POST',
@@ -466,7 +574,7 @@ function createWindow() {
   mainWindow.webContents.on('did-finish-load', () => {
     rendererReady = true;
     sendUpdateState();
-    if (pendingSendPaths.length) scheduleSendFlush(0);
+    if (pendingSends.length) scheduleSendFlush(0);
   });
 
   const base = `http://127.0.0.1:${serverHandle.port}`;
@@ -551,6 +659,7 @@ async function start() {
     // 必须在设置 LANDROP_DATA 之后再加载服务端模块（ESM 动态导入）
     const { startServer } = await import('../server/src/app.js');
     serverHandle = await startServer({ fallbackPort: true });
+    serverHandle.hub.onDevicesChange?.(() => syncContextMenuDevices());
   } catch (err) {
     dialog.showErrorBox('LanDrop 启动失败', String(err?.message || err));
     app.exit(1);
@@ -582,13 +691,15 @@ async function start() {
 
   // 安装版启动时自动注册资源管理器右键菜单（路径变化时更新）
   if (contextMenuSupported() && !isContextMenuRegistered()) registerContextMenu();
+  syncContextMenuDevices();
   // 首次通过右键菜单启动：处理命令行里的 --send 文件
-  queueSendPaths(extractSendPaths(process.argv));
+  const initialPaths = extractSendPaths(process.argv);
+  if (initialPaths.length) queueSendPaths(initialPaths, extractSendTarget(process.argv));
 }
 
 app.on('second-instance', (_event, commandLine) => {
   const paths = extractSendPaths(commandLine);
-  if (paths.length) queueSendPaths(paths);
+  if (paths.length) queueSendPaths(paths, extractSendTarget(commandLine));
   else showWindow();
 });
 app.on('before-quit', () => {

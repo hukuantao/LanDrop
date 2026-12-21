@@ -118,6 +118,22 @@ function main() {
   const repo = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).repository?.url || '';
   const m = /github\.com[/:]([^/]+)\/([^/.]+)/.exec(repo);
   if (m) {
+    // electron-builder 会为每个安装目标（nsis / portable）各建一条 Release，这里合并为一条
+    const apiEnv = { ...process.env, GH_TOKEN: token };
+    try {
+      const list = JSON.parse(execSync(`gh api "repos/${m[1]}/${m[2]}/releases?per_page=100"`, { encoding: 'utf8', env: apiEnv }));
+      const rels = list.filter((x) => x.tag_name === tag).sort((a, b) => b.assets.length - a.assets.length);
+      if (rels.length > 1) {
+        const keep = rels[0];
+        for (const dup of rels.slice(1)) {
+          execSync(`gh api -X DELETE "repos/${m[1]}/${m[2]}/releases/${dup.id}"`, { env: apiEnv, stdio: 'ignore' });
+          console.log(`已删除重复 Release #${dup.id}（附件：${dup.assets.map((a) => a.name).join(', ') || '无'}）`);
+        }
+        execSync(`gh api -X PATCH "repos/${m[1]}/${m[2]}/releases/${keep.id}" -f make_latest=true`, { env: apiEnv, stdio: 'ignore' });
+      }
+    } catch (err) {
+      console.warn('清理重复 Release 失败（不影响已发布的文件）：', err.message);
+    }
     console.log(`\n发布完成：https://github.com/${m[1]}/${m[2]}/releases/tag/${tag}`);
   } else {
     console.log(`\n发布完成：${tag}`);

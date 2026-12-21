@@ -16,7 +16,7 @@ function run(cmd, args, { env, allowFail } = {}) {
   const r = spawnSync(cmd, args, {
     cwd: ROOT,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
+    shell: process.platform === 'win32' && (cmd === 'npm' || /\.cmd$/i.test(cmd)),
     env: { ...process.env, ...env },
   });
   if (r.status !== 0 && !allowFail) {
@@ -24,6 +24,18 @@ function run(cmd, args, { env, allowFail } = {}) {
     process.exit(r.status || 1);
   }
   return r;
+}
+
+// 优先用当前 Node 自带的 npm-cli.js，避免 Windows 上 PATH 里的 npm 垫片干扰
+function runNpm(args) {
+  const candidates = [
+    process.env.npm_execpath && /npm-cli\.js$/i.test(process.env.npm_execpath) ? process.env.npm_execpath : '',
+    path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ].filter(Boolean);
+  for (const cli of candidates) {
+    if (fs.existsSync(cli)) return run(process.execPath, [cli, ...args]);
+  }
+  return run('npm', args);
 }
 
 function git(args, opts) {
@@ -73,7 +85,7 @@ function main() {
   git(['push', 'origin', tag]);
 
   // 3. 构建前端
-  run('npm', ['--prefix', 'web', 'run', 'build']);
+  runNpm(['--prefix', 'web', 'run', 'build']);
 
   // 4. 取 GitHub Token 并发布
   let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';

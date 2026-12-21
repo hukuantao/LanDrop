@@ -1,7 +1,20 @@
 // LanDrop Windows 桌面端主进程（Electron，CommonJS 入口）
 const { app, BrowserWindow, Tray, Menu, nativeImage, shell, Notification, ipcMain, clipboard, dialog } = require('electron');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const {
+  MENU_KEY: CONTEXT_MENU_KEY,
+  MENU_LABEL: CONTEXT_MENU_LABEL,
+  deviceDisplayName,
+  sanitizeMenuLabel,
+  menuSnapshot,
+  buildPlainMenuOps,
+  buildCascadeMenuOps,
+  extractSendPaths,
+  extractSendTarget,
+} = require('./menu-utils.cjs');
 
 // 自动更新组件（electron-updater）。未安装时降级为「更新不可用」，不影响应用启动。
 let autoUpdater = null;
@@ -52,9 +65,6 @@ let updateState = {
 let updateTimer = null;
 
 // ───────────────────────── 资源管理器右键菜单（仅安装版） ─────────────────────────
-const CONTEXT_MENU_KEY = 'HKCU\\Software\\Classes\\*\\shell\\LanDrop';
-const CONTEXT_MENU_SHELL = `${CONTEXT_MENU_KEY}\\shell`;
-const CONTEXT_MENU_LABEL = '使用 LanDrop 发送到手机';
 let rendererReady = false;
 /** @type {{ paths: string[], to: string }[]} */
 let pendingSends = [];
@@ -91,6 +101,48 @@ function regDelete(key) {
   }
 }
 
+function regDeleteValue(key, valueName) {
+  try {
+    execFileSync('reg', ['delete', key, '/v', valueName, '/f'], { windowsHide: true, stdio: 'ignore' });
+  } catch {
+    /* 本来就不存在 */
+  }
+}
+
+function regDeleteDefault(key) {
+  try {
+    execFileSync('reg', ['delete', key, '/ve', '/f'], { windowsHide: true, stdio: 'ignore' });
+  } catch {
+    /* 本来就不存在 */
+  }
+}
+
+/** 写入空 REG_SZ（SubCommands="" 需要）。reg.exe 对 /d "" 的解析在部分系统上会报语法错误，改用 .reg 导入 */
+function regSetEmptyString(key, valueName) {
+  const tmpFile = path.join(os.tmpdir(), `landrop-reg-${process.pid}-${Date.now()}.reg`);
+  const content = `Windows Registry Editor Version 5.00\r\n\r\n[${key}]\r\n"${valueName}"=""\r\n`;
+  try {
+    fs.writeFileSync(tmpFile, '\uFEFF' + content, 'utf16le');
+    execFileSync('reg', ['import', tmpFile], { windowsHide: true, stdio: 'ignore' });
+  } finally {
+    try {
+      fs.unlinkSync(tmpFile);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function logContextMenuError(message) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'context-menu.log'), `[${new Date().toISOString()}] ${message}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
 function isContextMenuRegistered() {
   if (!contextMenuSupported()) return false;
   const out = regQueryAll(CONTEXT_MENU_KEY);
@@ -107,45 +159,59 @@ function onlineDevices() {
   return (serverHandle?.hub?.deviceList?.() || []).filter((d) => d.online && d.id !== 'pc');
 }
 
-function deviceDisplayName(d) {
-  return String(d?.remark || d?.name || '手机');
+/** 按菜单操作列表执行注册表写入 */
+function runMenuOps(ops) {
+  for (const op of ops) {
+    switch (op.op) {
+      case 'deleteKey':
+        regDelete(op.key);
+        break;
+      case 'deleteValue':
+        regDeleteValue(op.key, op.name);
+        break;
+      case 'deleteDefault':
+        regDeleteDefault(op.key);
+        break;
+      case 'setEmpty':
+        regSetEmptyString(op.key, op.name);
+        break;
+      case 'setValue':
+        regAdd(op.key, op.name, op.data);
+        break;
+      default:
+        throw new Error(`unknown menu op: ${op.op}`);
+    }
+  }
 }
 
-function sanitizeMenuLabel(text) {
-  return String(text || '').replace(/[\u0000-\u001f\u007f"]/g, '').replace(/\s+/g, ' ').trim().slice(0, 48) || '手机';
+/** 普通单条菜单项（v1.1.0 的形态）：直接 --send，不选设备 */
+function writePlainContextMenuVerb(exe) {
+  runMenuOps(buildPlainMenuOps(CONTEXT_MENU_KEY, exe, CONTEXT_MENU_LABEL));
 }
 
-function menuSnapshot(devices) {
-  return JSON.stringify(devices.map((d) => [d.id, deviceDisplayName(d), d.ip || '']));
-}
-
-/** 写入右键菜单项：有在线设备时是设备子菜单，没有时是普通发送项 */
+/**
+ * 写入右键菜单项：
+ * - 没有在线设备：普通单条菜单项（直接发送给默认目标）
+ * - 有在线设备：静态级联子菜单，父项只保留 MUIVerb（不能有默认值，也不能有 command 子键），
+ *   SubCommands 设为空 REG_SZ，子项放在 shell 子键下
+ * 级联写入失败时回退到普通菜单项，避免留下“点了没反应”的死菜单。
+ */
 function writeContextMenuVerbs(devices) {
   const exe = contextMenuExePath();
-  // 升级自旧版时清理旧结构的命令键与子菜单
-  regDelete(`${CONTEXT_MENU_KEY}\\command`);
-  regDelete(CONTEXT_MENU_SHELL);
   if (!devices.length) {
-    try {
-      execFileSync('reg', ['delete', CONTEXT_MENU_KEY, '/v', 'SubCommands', '/f'], { windowsHide: true, stdio: 'ignore' });
-    } catch {
-      /* 本来就没有 */
-    }
-    regAdd(`${CONTEXT_MENU_KEY}\\command`, null, `"${exe}" --send "%1"`);
+    writePlainContextMenuVerb(exe);
     return;
   }
-  // 静态级联子菜单：SubCommands="" + shell 子键
-  regAdd(CONTEXT_MENU_KEY, 'SubCommands', '');
-  const allKey = `${CONTEXT_MENU_SHELL}\\all`;
-  regAdd(allKey, null, '全部在线设备');
-  regAdd(allKey, 'MUIVerb', '全部在线设备');
-  regAdd(`${allKey}\\command`, null, `"${exe}" --send "%1"`);
-  for (const d of devices) {
-    const label = sanitizeMenuLabel(`${deviceDisplayName(d)}${d.ip ? ` (${d.ip})` : ''}`);
-    const key = `${CONTEXT_MENU_SHELL}\\dev_${d.id}`;
-    regAdd(key, null, label);
-    regAdd(key, 'MUIVerb', label);
-    regAdd(`${key}\\command`, null, `"${exe}" --send-to "${d.id}" --send "%1"`);
+  try {
+    runMenuOps(buildCascadeMenuOps(CONTEXT_MENU_KEY, exe, devices));
+  } catch (err) {
+    logContextMenuError(`cascade failed, fallback to plain verb: ${err?.message || err}`);
+    try {
+      writePlainContextMenuVerb(exe);
+    } catch (fallbackErr) {
+      logContextMenuError(`plain fallback failed: ${fallbackErr?.message || fallbackErr}`);
+    }
+    throw err;
   }
 }
 
@@ -159,6 +225,7 @@ function syncContextMenuDevices() {
     lastMenuSnapshot = snap;
   } catch (err) {
     console.error('[context-menu] sync failed:', err?.message || err);
+    logContextMenuError(`sync failed: ${err?.message || err}`);
   }
 }
 
@@ -177,6 +244,7 @@ function registerContextMenu() {
     return true;
   } catch (err) {
     console.error('[context-menu] register failed:', err?.message || err);
+    logContextMenuError(`register failed: ${err?.message || err}`);
     return false;
   }
 }
@@ -190,43 +258,6 @@ function unregisterContextMenu() {
 
 function contextMenuState() {
   return { supported: contextMenuSupported(), enabled: isContextMenuRegistered() };
-}
-
-/** 从命令行参数中提取 `--send` 后面的文件路径 */
-function extractSendPaths(argv) {
-  const args = Array.isArray(argv) ? argv.slice(1) : [];
-  const out = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = String(args[i]);
-    if (a === '--send') {
-      for (let j = i + 1; j < args.length; j++) {
-        const p = String(args[j]);
-        if (p.startsWith('--')) break;
-        if (p) out.push(p);
-      }
-      break;
-    }
-    if (a.startsWith('--send=')) {
-      const p = a.slice('--send='.length);
-      if (p) out.push(p);
-    }
-  }
-  return out;
-}
-
-/** 从命令行参数中提取 `--send-to` 指定的设备 ID */
-function extractSendTarget(argv) {
-  const args = Array.isArray(argv) ? argv.slice(1) : [];
-  for (let i = 0; i < args.length; i++) {
-    const a = String(args[i]);
-    let v = '';
-    if (a === '--send-to') v = String(args[i + 1] || '');
-    else if (a.startsWith('--send-to=')) v = a.slice('--send-to='.length);
-    else continue;
-    v = v.trim();
-    return /^[A-Za-z0-9_-]{1,64}$/.test(v) && v !== 'pc' && v !== 'all' ? v : '';
-  }
-  return '';
 }
 
 function queueSendPaths(paths, to = '') {

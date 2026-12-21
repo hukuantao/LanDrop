@@ -148,13 +148,15 @@ check('extractSendPaths 解析 --send / --send= / 多文件 / 跳过 argv[0]', (
   assert.deepEqual(m.extractSendPaths([EXE, '--send', 'D:\\a b.txt']), ['D:\\a b.txt']);
   assert.deepEqual(m.extractSendPaths([EXE, '--send', 'a.txt', 'b.txt', '--other']), ['a.txt', 'b.txt']);
   assert.deepEqual(m.extractSendPaths([EXE, '--send=c.txt']), ['c.txt']);
-  assert.deepEqual(m.extractSendPaths(['--send', 'x.txt']), [], 'argv[0] 里的 --send 不算');
+  assert.deepEqual(m.extractSendPaths(['--send', 'x.txt']), ['x.txt'], 'second-instance 的 argv 可能不含 exe 路径');
   assert.deepEqual(m.extractSendPaths([EXE]), []);
+  assert.deepEqual(m.extractSendPaths([EXE, '--send-to', 'd_abc123', '--send', 'D:\\a b.txt']), ['D:\\a b.txt']);
 });
 
 check('extractSendTarget 解析 --send-to 并拒绝非法值', () => {
   assert.equal(m.extractSendTarget([EXE, '--send-to', 'd_abc123', '--send', 'a.txt']), 'd_abc123');
   assert.equal(m.extractSendTarget([EXE, '--send-to=d_xyz', '--send', 'a.txt']), 'd_xyz');
+  assert.equal(m.extractSendTarget(['--send-to', 'd_abc123', '--send', 'a.txt']), 'd_abc123', '无 exe 路径时也能解析');
   assert.equal(m.extractSendTarget([EXE, '--send-to', 'pc', '--send', 'a.txt']), '');
   assert.equal(m.extractSendTarget([EXE, '--send-to', 'all', '--send', 'a.txt']), '');
   assert.equal(m.extractSendTarget([EXE, '--send-to', 'a b', '--send', 'a.txt']), '');

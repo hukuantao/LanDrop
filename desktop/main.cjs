@@ -66,6 +66,10 @@ let updateTimer = null;
 
 // ───────────────────────── 资源管理器右键菜单（仅安装版） ─────────────────────────
 let rendererReady = false;
+/** 渲染进程是否已注册 onSendResult 监听（页面重载后会重置） */
+let sendListenerReady = false;
+/** 渲染进程尚未就绪时暂存的发送结果，就绪后再补发，避免提示丢失 */
+let pendingResults = [];
 /** @type {{ paths: string[], to: string }[]} */
 let pendingSends = [];
 /** @type {NodeJS.Timeout | null} */
@@ -138,6 +142,16 @@ function logContextMenuError(message) {
     const dir = path.join(app.getPath('userData'), 'logs');
     fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(path.join(dir, 'context-menu.log'), `[${new Date().toISOString()}] ${message}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
+function logSend(message) {
+  try {
+    const dir = path.join(app.getPath('userData'), 'logs');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'send.log'), `[${new Date().toISOString()}] ${message}\n`);
   } catch {
     /* ignore */
   }
@@ -282,8 +296,14 @@ function scheduleSendFlush(delay = 180) {
 }
 
 function notifySendResult(result) {
+  logSend(`result ok=${result.ok} message=${result.message}`);
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('landrop:send-result', result);
+    if (sendListenerReady) {
+      mainWindow.webContents.send('landrop:send-result', result);
+    } else {
+      pendingResults.push(result);
+      if (pendingResults.length > 20) pendingResults.shift();
+    }
   }
   const visible = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized();
   if (visible) return; // 窗口可见时页面内已有提示，避免重复弹系统通知
@@ -300,6 +320,22 @@ function notifySendResult(result) {
   }
 }
 
+const SEND_WAIT_MS = 15000;
+
+/** 等待手机上线：刚启动（或手机刚掉线）时设备重连需要几秒，避免立刻判失败 */
+function waitForOnlineDevices(toDeviceId = '', timeoutMs = SEND_WAIT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const tick = () => {
+      const devices = onlineDevices();
+      const ready = toDeviceId ? devices.some((d) => d.id === toDeviceId) : devices.length > 0;
+      if (ready || Date.now() >= deadline) resolve(devices);
+      else setTimeout(tick, 250);
+    };
+    tick();
+  });
+}
+
 async function sendPathsToPhone(paths, toDeviceId = '') {
   const result = { ok: false, message: '', files: [], failed: [] };
   if (!serverHandle) {
@@ -307,7 +343,8 @@ async function sendPathsToPhone(paths, toDeviceId = '') {
     notifySendResult(result);
     return result;
   }
-  const devices = onlineDevices();
+  logSend(`send paths=${JSON.stringify(paths)} toDeviceId=${JSON.stringify(toDeviceId)}`);
+  const devices = await waitForOnlineDevices(toDeviceId);
   if (!devices.length) {
     result.message = '没有在线的手机，请先用手机扫码连接后再发送';
     showWindow();
@@ -604,6 +641,7 @@ function createWindow() {
   // 页面加载完成后推送一次当前更新状态
   mainWindow.webContents.on('did-finish-load', () => {
     rendererReady = true;
+    sendListenerReady = false;
     sendUpdateState();
     if (pendingSends.length) scheduleSendFlush(0);
   });
@@ -703,6 +741,15 @@ async function start() {
 
   ipcMain.on('landrop:quit', () => void quitApp());
   ipcMain.on('landrop:show', () => showWindow());
+  ipcMain.on('landrop:send-ready', () => {
+    sendListenerReady = true;
+    const queued = pendingResults;
+    pendingResults = [];
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      for (const r of queued) mainWindow.webContents.send('landrop:send-result', r);
+    }
+    if (pendingSends.length) scheduleSendFlush(0);
+  });
 
   ipcMain.handle('landrop:get-version', () => app.getVersion());
   ipcMain.handle('landrop:get-update-state', () => updateState);
@@ -724,11 +771,13 @@ async function start() {
   if (contextMenuSupported() && !isContextMenuRegistered()) registerContextMenu();
   syncContextMenuDevices();
   // 首次通过右键菜单启动：处理命令行里的 --send 文件
+  logSend(`start argv=${JSON.stringify(process.argv)}`);
   const initialPaths = extractSendPaths(process.argv);
   if (initialPaths.length) queueSendPaths(initialPaths, extractSendTarget(process.argv));
 }
 
 app.on('second-instance', (_event, commandLine) => {
+  logSend(`second-instance argv=${JSON.stringify(commandLine)}`);
   const paths = extractSendPaths(commandLine);
   if (paths.length) queueSendPaths(paths, extractSendTarget(commandLine));
   else showWindow();

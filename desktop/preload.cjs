@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('landropDesktop', {
   onSendResult: (cb) => {
     const listener = (_event, result) => cb(result);
     ipcRenderer.on('landrop:send-result', listener);
+    // 告诉主进程监听已就绪，补发页面加载期间暂存的发送结果
+    ipcRenderer.send('landrop:send-ready');
     return () => ipcRenderer.removeListener('landrop:send-result', listener);
   },
 });

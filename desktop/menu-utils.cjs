@@ -78,8 +78,14 @@ function buildCascadeMenuOps(key, exe, devices) {
 }
 
 /** 从命令行参数中提取 `--send` 后面的文件路径 */
+/** 命令行参数：argv[0] 若是可执行文件路径（不以 -- 开头）就跳过；若本身就是 --send/--send-to 则保留 */
+function sendArgs(argv) {
+  if (!Array.isArray(argv)) return [];
+  return argv.filter((a, i) => i > 0 || String(a).startsWith('--'));
+}
+
 function extractSendPaths(argv) {
-  const args = Array.isArray(argv) ? argv.slice(1) : [];
+  const args = sendArgs(argv);
   const out = [];
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
@@ -101,7 +107,7 @@ function extractSendPaths(argv) {
 
 /** 从命令行参数中提取 `--send-to` 指定的设备 ID */
 function extractSendTarget(argv) {
-  const args = Array.isArray(argv) ? argv.slice(1) : [];
+  const args = sendArgs(argv);
   for (let i = 0; i < args.length; i++) {
     const a = String(args[i]);
     let v = '';

@@ -51,6 +51,25 @@ function gitOut(args) {
   }
 }
 
+/** 从 CHANGELOG.md 取当前版本的更新说明，作为 GitHub Release 的正文 */
+function releaseNotesFor(version) {
+  try {
+    const text = fs.readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf8');
+    const lines = text.split(/\r?\n/);
+    const start = lines.findIndex((l) => l.startsWith(`## [${version}]`));
+    if (start < 0) return '';
+    const out = [];
+    for (let i = start + 1; i < lines.length; i++) {
+      if (/^## \[/.test(lines[i])) break;
+      out.push(lines[i]);
+    }
+    const body = out.join('\n').trim();
+    return body && body !== '- 待补充更新说明' ? body : '';
+  } catch {
+    return '';
+  }
+}
+
 function main() {
   const arg = process.argv[2];
 
@@ -143,6 +162,14 @@ function main() {
       }
       if (!exists) {
         execSync(`gh release create ${tag} --repo ${m[1]}/${m[2]} --title "LanDrop ${tag}" --generate-notes`, { env: apiEnv, stdio: 'inherit' });
+      }
+      // 用 CHANGELOG 里本版本的说明覆盖自动生成的 Release 正文
+      const notes = releaseNotesFor(version);
+      if (notes) {
+        const notesFile = path.join(ROOT, 'release', `.notes-${tag}.md`);
+        fs.mkdirSync(path.dirname(notesFile), { recursive: true });
+        fs.writeFileSync(notesFile, `${notes}\n`);
+        execSync(`gh release edit ${tag} --repo ${m[1]}/${m[2]} --notes-file "${notesFile}"`, { env: apiEnv, stdio: 'inherit' });
       }
 
       // 上传本次产物（覆盖同名附件）

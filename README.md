@@ -71,6 +71,7 @@ npm run publish                 # 仅重新上传已有构建到 GitHub Releases
 - 升级版本号时会在 `CHANGELOG.md` 顶部自动插入 `## [x.y.z] - 日期` 条目，发布前请补全更新说明。
 - `npm run release` 需要 GitHub 登录（`gh auth login`）或环境变量 `GH_TOKEN`；流程为：升级版本号（可选）→ `git commit` + `git tag vX.Y.Z` → 推送分支与 tag → 重新构建前端 → electron-builder 打包并上传 GitHub Releases（安装包、便携版、`latest.yml`、blockmap）。
 - 发布使用 `package.json` 中 `build.publish` 配置（`provider: github`，`owner: hukuantao`，`repo: LanDrop`），Release 为正式版（非草稿、非预发布）。
+- 如果本机通过本地代理访问 GitHub 并提示 `unable to verify the first certificate`，可先安装代理的根证书，或临时以 `NODE_TLS_REJECT_UNAUTHORIZED=0 npm run release` 运行发布。
 
 ## 自动更新
 

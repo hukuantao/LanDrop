@@ -1,0 +1,104 @@
+{
+  "name": "landrop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "LanDrop - 局域网文件共享（Windows 桌面端 + 手机网页端）",
+  "main": "desktop/main.cjs",
+  "author": "LanDrop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hukuantao/LanDrop.git"
+  },
+  "scripts": {
+    "desktop": "electron .",
+    "desktop:build": "electron-builder --win",
+    "publish": "electron-builder --win --publish always",
+    "release": "node scripts/release.mjs",
+    "version:bump": "node scripts/bump-version.mjs",
+    "start": "node server/src/index.js --open",
+    "serve": "node server/src/index.js",
+    "build": "npm --prefix web run build",
+    "dev:web": "npm --prefix web run dev",
+    "test": "node scripts/test-api.mjs",
+    "ui-check": "node scripts/ui-check.mjs",
+    "desktop-ui-check": "node scripts/desktop-ui-check.mjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "express": "^5.1.0",
+    "mime-types": "^3.0.1",
+    "qrcode": "^1.5.4",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1"
+  },
+  "build": {
+    "appId": "com.landrop.desktop",
+    "productName": "LanDrop",
+    "copyright": "LanDrop",
+    "directories": {
+      "output": "release",
+      "buildResources": "desktop/build"
+    },
+    "files": [
+      "desktop/main.cjs",
+      "desktop/preload.cjs",
+      "desktop/build/**",
+      "server/src/**",
+      "web/dist/**",
+      "package.json"
+    ],
+    "asar": true,
+    "extraResources": [
+      {
+        "from": "desktop/build",
+        "to": "icons"
+      }
+    ],
+    "win": {
+      "icon": "desktop/build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "LanDrop",
+      "installerIcon": "desktop/build/icon.ico",
+      "uninstallerIcon": "desktop/build/icon.ico",
+      "installerHeaderIcon": "desktop/build/icon.ico",
+      "runAfterFinish": true,
+      "artifactName": "LanDrop-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "LanDrop-${version}-portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "hukuantao",
+        "repo": "LanDrop",
+        "releaseType": "release"
+      }
+    ]
+  }
+}

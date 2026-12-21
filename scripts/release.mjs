@@ -1,0 +1,107 @@
+// 一键发布：node scripts/release.mjs [patch|minor|major|x.y.z]
+// 1. （可选）升级版本号并写入 CHANGELOG.md
+// 2. 提交改动、打 git tag、推送到 GitHub
+// 3. 构建前端并打包 Windows 安装包
+// 4. 用 electron-builder 发布到 GitHub Releases（上传安装包与 latest.yml）
+import { execSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ROOT, bumpVersion } from './bump-version.mjs';
+
+const pkgPath = path.join(ROOT, 'package.json');
+
+function run(cmd, args, { env, allowFail } = {}) {
+  console.log(`\n$ ${cmd} ${args.join(' ')}`);
+  const r = spawnSync(cmd, args, {
+    cwd: ROOT,
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+    env: { ...process.env, ...env },
+  });
+  if (r.status !== 0 && !allowFail) {
+    console.error(`\n命令失败（退出码 ${r.status}）：${cmd} ${args.join(' ')}`);
+    process.exit(r.status || 1);
+  }
+  return r;
+}
+
+function git(args, opts) {
+  return run('git', args, opts);
+}
+
+function gitOut(args) {
+  try {
+    return execSync(`git ${args.join(' ')}`, { cwd: ROOT, encoding: 'utf8' }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function main() {
+  const arg = process.argv[2];
+
+  // 是否在 git 仓库中
+  if (!fs.existsSync(path.join(ROOT, '.git'))) {
+    console.error('当前目录不是 git 仓库，请先初始化并关联 GitHub 远程仓库。');
+    process.exit(1);
+  }
+
+  // 1. 版本号
+  if (arg) {
+    const { from, to } = bumpVersion(arg);
+    console.log(`版本号已更新：${from} → ${to}`);
+  }
+  const version = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
+  const tag = `v${version}`;
+
+  // 2. 提交改动并打 tag
+  const dirty = gitOut(['status', '--porcelain']);
+  if (dirty) {
+    git(['add', '-A']);
+    git(['commit', '-m', `chore(release): ${tag}`]);
+  } else {
+    console.log('工作区干净，跳过提交。');
+  }
+  if (gitOut(['tag', '--list', tag])) {
+    console.log(`tag ${tag} 已存在，跳过创建。`);
+  } else {
+    git(['tag', '-a', tag, '-m', `LanDrop ${tag}`]);
+  }
+  // 推送当前分支与 tag
+  git(['push', 'origin', 'HEAD']);
+  git(['push', 'origin', tag]);
+
+  // 3. 构建前端
+  run('npm', ['--prefix', 'web', 'run', 'build']);
+
+  // 4. 取 GitHub Token 并发布
+  let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
+  if (!token) {
+    try {
+      token = execSync('gh auth token', { cwd: ROOT, encoding: 'utf8' }).trim();
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!token) {
+    console.error('未找到 GitHub Token：请设置环境变量 GH_TOKEN，或先执行 gh auth login。');
+    process.exit(1);
+  }
+
+  const builderCli = path.join(ROOT, 'node_modules', 'electron-builder', 'cli.js');
+  const r = run(process.execPath, [builderCli, '--win', '--publish', 'always'], {
+    env: { GH_TOKEN: token },
+  });
+  if (r.status !== 0) process.exit(r.status || 1);
+
+  const repo = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).repository?.url || '';
+  const m = /github\.com[/:]([^/]+)\/([^/.]+)/.exec(repo);
+  if (m) {
+    console.log(`\n发布完成：https://github.com/${m[1]}/${m[2]}/releases/tag/${tag}`);
+  } else {
+    console.log(`\n发布完成：${tag}`);
+  }
+}
+
+main();

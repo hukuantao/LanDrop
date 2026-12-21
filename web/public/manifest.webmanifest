@@ -1,0 +1,17 @@
+{
+  "name": "LanDrop · 局域网快传",
+  "short_name": "LanDrop",
+  "description": "在局域网内让电脑与手机互传文件、文字",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#3b5bfd",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

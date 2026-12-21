@@ -1,0 +1,14 @@
+node_modules/
+web/node_modules/
+web/dist/
+release/
+data/
+.tmp/
+.npm-cache/
+.electron-cache/
+.electron-builder-cache/
+.localappdata/
+*.log
+debug.log
+.DS_Store
+Thumbs.db
